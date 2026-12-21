@@ -7,6 +7,11 @@ import { useLocation } from "react-router-dom";
 
 const toolLinks = [
   {
+    path: "/radar",
+    label: "AmiRadar · Daily tech discoveries",
+    color: "from-teal-600 via-cyan-700 to-sky-700 sm:col-span-2",
+  },
+  {
     path: "/ai-chat",
     label: "🤖 AI Chat for Productivity",
     color: "from-cyan-400 via-cyan-500 to-cyan-600",

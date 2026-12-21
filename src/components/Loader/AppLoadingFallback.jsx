@@ -1,6 +1,7 @@
 import Loader from "./Loader";
 
 const routeLoadingLabels = {
+  "/radar": "Loading AmiRadar",
   "/add-blog": "Loading Create Blog",
   "/ami-pulse-settings": "Loading Ami Pulse settings",
   "/pulse-settings": "Loading Ami Pulse settings",

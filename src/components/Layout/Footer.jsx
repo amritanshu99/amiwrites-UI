@@ -7,6 +7,7 @@ const productLinks = [
   { label: "AI Tools", href: "/ai-tools" },
   { label: "Task Manager", href: "/task-manager" },
   { label: "AmiBot", href: "/amibot" },
+  { label: "AmiRadar", href: "/radar" },
   { label: "Tech Byte", href: "/tech-byte" },
   { label: "Blogs", href: "/blogs" },
 ];

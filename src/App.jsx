@@ -41,6 +41,7 @@ const AddBlogDetails = createPreloadedRouteComponent(addBlogRoute);
 const AmiBotAdmin = createPreloadedRouteComponent(amiBotAdminRoute);
 const AmiPulseSettings = createPreloadedRouteComponent(amiPulseSettingsRoute);
 const BlogsDetails = lazy(() => import("./pages/BlogsDetails"));
+const AmiRadar = lazy(() => import("./components/Radar/AmiRadar"));
 const TechByte = lazy(() => import("./pages/TechByte"));
 const ResetPasswordPage = lazy(() => import("./pages/ResetPasswordPage"));
 const TaskManagerDetails = lazy(() => import("./pages/TaskManagerDetails"));
@@ -275,6 +276,7 @@ const App = () => {
             <Route path="/beacon-settings" element={<Navigate to="/ami-pulse-settings" replace />} />
             <Route path="/pulse-settings" element={<Navigate to="/ami-pulse-settings" replace />} />
             <Route path="/blogs/:id" element={<BlogsDetails />} />
+            <Route path="/radar" element={<AmiRadar />} />
             <Route path="/tech-byte" element={<TechByte />} />
             <Route path="/reset-password/:id" element={<ValidateResetToken />} />
             <Route path="/legal/:slug" element={<LegalPage />} />

@@ -23,6 +23,14 @@
     "changefreq": "monthly",
     "priority": 0.6
   },
+  "/radar": {
+    "title": "AmiRadar – Discover new tech projects | AmiVerse",
+    "description": "Explore five daily projects from Show HN, search new launches, bookmark ideas and tailor your recommendations on AmiVerse.",
+    "keywords": "AmiRadar, developer tools, new projects, Show HN, recommendations",
+    "schemaType": "WebApplication",
+    "changefreq": "daily",
+    "priority": 0.8
+  },
   "/tech-byte": {
     "title": "Daily Tech News & Top Stories | Tech Byte | AmiVerse",
     "description": "Browse concise daily technology news and top stories from third-party publishers, organized by AmiVerse for quick reading.",
