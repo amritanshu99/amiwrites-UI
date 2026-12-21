@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiUrl } from "../../config/api";
-import { empty, validFeed } from "./ranking";
+import { empty, validFeed, validProfile } from "./ranking";
 
 const FEED_URL = "https://raw.githubusercontent.com/amritanshu99/amiwrites-backend-app/radar-data/feed.json";
 const CACHE = "amiradar:public:v1";
@@ -16,13 +16,30 @@ export function useEdition() {
   const [edition, setEdition] = useState(readCache);
   const [status, setStatus] = useState("loading");
   const [attempt, setAttempt] = useState(0);
+  const lastCheck = useRef(0);
+  const retry = useCallback(() => setAttempt(a => a + 1), []);
+
+  useEffect(() => {
+    const resume = () => {
+      if (!document.hidden && Date.now() - lastCheck.current > 15 * 60 * 1000) retry();
+    };
+    document.addEventListener("visibilitychange", resume);
+    window.addEventListener("online", retry);
+    return () => {
+      document.removeEventListener("visibilitychange", resume);
+      window.removeEventListener("online", retry);
+    };
+  }, [retry]);
 
   useEffect(() => {
     const controller = new AbortController();
     let active = true;
+    lastCheck.current = Date.now();
     const timeout = setTimeout(() => controller.abort(), 12000);
     const get = async url => {
-      const response = await fetch(url, { signal: controller.signal, credentials: "omit", referrerPolicy: "no-referrer" });
+      const response = await fetch(url, {
+        signal: controller.signal, credentials: "omit", referrerPolicy: "no-referrer", cache: "no-cache",
+      });
       if (!response.ok) throw new Error();
       const data = await response.json();
       if (!validFeed(data)) throw new Error();
@@ -32,18 +49,32 @@ export function useEdition() {
     const update = data => {
       if (active) setEdition(old => (!old || data.generated > old.generated || (data.generated === old.generated && data.stories.length > old.stories.length)) ? data : old);
     };
-    if (!readCache()) get("/amiradar.json").then(update).catch(() => {});
+    // Avoid flashing the bundled edition before the current stories arrive.
+    let startedFallback = false;
+    const fallback = () => {
+      if (active && !startedFallback && !readCache()) {
+        startedFallback = true;
+        get("/amiradar.json").then(update).catch(() => {});
+      }
+    };
+    const timer = setTimeout(fallback, 1500);
     get(FEED_URL).then(data => {
       if (!active) return;
+      clearTimeout(timer);
       update(data);
       setStatus("ready");
       try {
         if ((readCache()?.generated || 0) <= data.generated) localStorage.setItem(CACHE, JSON.stringify(data));
       } catch { /* Browsing works without local storage. */ }
-    }).catch(() => { if (active) setStatus("offline"); });
-    return () => { active = false; controller.abort(); clearTimeout(timeout); };
+    }).catch(() => {
+      if (active) {
+        fallback();
+        setStatus("offline");
+      }
+    });
+    return () => { active = false; controller.abort(); clearTimeout(timer); clearTimeout(timeout); };
   }, [attempt]);
-  return { edition, status, retry: () => setAttempt(a => a + 1) };
+  return { edition, status, retry };
 }
 
 export const openLogin = () => window.dispatchEvent(new Event("open-login-modal"));
@@ -83,6 +114,7 @@ export function useProfile(token) {
       if (!response.ok && response.status !== 409) throw new Error();
       const data = await response.json();
       if (!current()) return false;
+      if (!validProfile(data)) throw new Error("Invalid profile");
       setProfile(data);
       setStatus("ready");
       if (response.status === 409) {

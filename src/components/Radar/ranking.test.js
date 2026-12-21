@@ -1,4 +1,4 @@
-import { empty, personalize, rank, select, unpack, validFeed, validStory } from "./ranking";
+import { empty, relatedTo, searchRows, validProfile, personalize, rank, select, unpack, validFeed, validStory } from "./ranking";
 import head from "./head.json";
 
 function story(n) {
@@ -16,6 +16,7 @@ test("only complete, safe editions enter the public cache", () => {
   expect(validFeed(feed)).toBe(true);
   expect(validFeed({ ...feed, stories: [...stories, stories[0]] })).toBe(false);
   expect(validFeed({ ...feed, stories: stories.slice(0, 3) })).toBe(false);
+  // eslint-disable-next-line no-script-url -- exercising the unsafe URL rejection path
   expect(validStory({ ...story(1), url: "javascript:alert(1)" })).toBeFalsy();
   expect(validStory({ ...story(1), embedding: "!" })).toBeFalsy();
 });
@@ -48,4 +49,48 @@ test("topic selections affect daily rank without changing the public order", () 
   expect(tuned[0].score).toBeGreaterThan(regular[0].score);
   expect(tuned[0].heat).toBe(regular[0].heat);
   expect(tuned[4].score).toBe(regular[4].score);
+});
+
+test("short technical searches use complete words and accents do not matter", () => {
+  const rows = rank([
+    { ...story(0), title: "Training agents in C++", summary: "A résumé parser" },
+    { ...story(1), title: "Mailbox", topic: "productivity", summary: "They said to try it" },
+    { ...story(2), title: "A C# web server", topic: "dev" },
+  ], empty, 200);
+  const ids = (query, topic) => searchRows(rows, query, topic).map(x => x.item.id);
+  expect(ids("AI")).toEqual(["100"]);
+  expect(ids("ai agent")).toEqual(["100"]);
+  expect(ids("AGENTS machine learning")).toEqual(["100"]);
+  expect(ids("résume C++")).toEqual(["100"]);
+  expect(ids("C#")).toEqual(["102"]);
+  expect(ids("example.org", "productivity")).toEqual(["101"]);
+  expect(ids("AI", "dev")).toEqual([]);
+});
+
+test("similarity ignores self, duplicates, dislikes and unrelated projects", () => {
+  const similar = n => ({ ...story(n), embedding: story(0).embedding });
+  const data = [story(0), similar(1), similar(2), story(3), { ...similar(4), url: story(0).url }];
+  const rows = rank(data, { ...empty, entries: [{ ...story(1), vote: -1 }] }, 200);
+  const matches = relatedTo(rows[0], rows);
+  expect(matches.map(m => m.row.item.id)).toEqual(["102"]);
+  expect(relatedTo(rows[3], rows)).toHaveLength(0);
+});
+
+test("recommendations are bounded and common terms alone are insufficient", () => {
+  const rows = rank(stories.map((s, i) => ({
+    ...s, title: "Open source tool " + i, embedding: story(0).embedding,
+  })), empty, 200);
+  expect(relatedTo(rows[0], rows)).toHaveLength(3);
+  expect(relatedTo(rows[0], rows)[0].reason).toBe("Also in AI & ML");
+});
+
+test("invalid profiles or unsupported saved items cannot reach the renderer", () => {
+  const entry = { ...story(0), saved: true, vote: 0 };
+  expect(validProfile(empty)).toBe(true);
+  expect(validProfile({ ...empty, entries: [entry] })).toBe(true);
+  for (const bad of [null, [], { ...empty, interests: ["constructor"] }, { ...empty, version: -1 },
+    ...[{ vote: 2 }, { saved: 1 }, { url: "http://a" }, { embedding: "!" }, { published: 0 }]
+      .map(fields => ({ ...empty, entries: [{ ...entry, ...fields }] }))]) {
+    expect(validProfile(bad)).toBeFalsy();
+  }
 });

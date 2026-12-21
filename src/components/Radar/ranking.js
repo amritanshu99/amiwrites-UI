@@ -13,9 +13,61 @@ export function validStory(item) {
     && typeof item.title === "string" && item.title.length <= 320 && item.title.trim()
     && typeof item.summary === "string" && item.summary.length <= 400
     && typeof item.topic === "string" && Object.hasOwn(topics, item.topic)
-    && [item.published, item.points, item.comments].every(n => Number.isSafeInteger(n) && n >= 0)
-    && typeof item.url === "string" && item.url.length <= 550 && !!getSafeHttpsUrl(item.url)
+    && Number.isSafeInteger(item.published) && item.published >= 1 && item.published <= 5e9
+    && [item.points, item.comments].every(n => Number.isSafeInteger(n) && n >= 0 && n <= 1e8)
+    && typeof item.url === "string" && item.url.length <= 550 && getSafeHttpsUrl(item.url)?.length <= 550
     && typeof item.embedding === "string" && /^[a-zA-Z0-9+/]{512}$/.test(item.embedding);
+}
+
+export function validProfile(data) {
+  return Number.isSafeInteger(data?.version) && data.version >= 0
+    && Array.isArray(data.interests) && data.interests.every(t => typeof t === "string" && Object.hasOwn(topics, t))
+    && Array.isArray(data.entries) && data.entries.length <= 140
+    && data.entries.every(e => validStory(e) && typeof e.saved === "boolean" && [-1, 0, 1].includes(e.vote))
+    && new Set(data.entries.map(e => e.id)).size === data.entries.length;
+}
+
+// Titles, domains and labels are indexed once per edition. Keep C++ and C#
+// intact and match short terms as whole words ("AI" shouldn't match "mail").
+function words(text) {
+  return text.toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+    .match(/[\p{L}\p{N}]+(?:\+\+|#)?/gu) || [];
+}
+
+function indexStory(item) {
+  const host = new URL(getSafeHttpsUrl(item.url)).hostname;
+  const aliases = item.topic === "ai" ? "artificial intelligence machine learning" : "";
+  return [...new Set(words([item.title, item.summary, topics[item.topic], host, aliases].join(" ")))];
+}
+
+export function searchRows(rows, query, topic) {
+  const terms = words(query);
+  return rows.filter(row => (!topic || row.item.topic === topic)
+    && terms.every(t => row.terms.some(w => w === t || (t.length >= 3 && w.startsWith(t)))));
+}
+
+const common = new Set("a an the as and for with that from into open source your built build app simple new tool tools using how free make like this about first local without more only".split(" "));
+
+function keywords(title) {
+  return [...new Set(words(title).filter(w => w.length >= 3 && !common.has(w)))];
+}
+
+// Nearest neighbours in the current edition. A topic or distinctive title
+// term can support a weaker cosine match. Avoid padding with unrelated links.
+export function relatedTo(source, candidates) {
+  const matches = [];
+  for (const row of candidates) {
+    if (row.item.id === source.item.id || row.item.url === source.item.url || row.vote < 0) continue;
+    const same = source.item.topic !== "other" && source.item.topic === row.item.topic;
+    const shared = source.keywords.find(w => row.keywords.includes(w));
+    const similarity = dot(source.vector, row.vector);
+    if (!((same && similarity >= .12) || (shared && similarity >= .18) || similarity >= .45)) continue;
+    matches.push({
+      row, score: similarity + (same ? .09 : 0) + (shared ? .14 : 0),
+      reason: shared ? "Both mention “" + shared + "”" : same ? "Also in " + topics[row.item.topic] : "Similar title",
+    });
+  }
+  return matches.sort((a, b) => b.score - a.score).slice(0, 3);
 }
 
 export function validFeed(edition) {
@@ -73,7 +125,8 @@ export function rank(stories, profile, now) {
       : rated.length && adjustment > .3 ? "Matches your feedback"
       : item.comments >= 10 ? "Active discussion"
       : age < 24 ? "New in the last day" : "From Show HN";
-    return { item, heat, score, vote, why, saved: !!feedback.get(item.id)?.saved };
+    return { item, heat, score, vote, why, saved: !!feedback.get(item.id)?.saved,
+      vector: x, terms: indexStory(item), keywords: keywords(item.title) };
   });
 }
 

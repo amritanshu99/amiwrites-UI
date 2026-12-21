@@ -1,31 +1,18 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowUpRight, ArrowBigUp, Atom, Bookmark, Check, ChevronDown, CircuitBoard,
-  Clock3, Code2, Cpu, Database, Globe2, Layers, MessageSquare, Palette, Plus,
-  Radar, RefreshCw, Search, SlidersHorizontal, ThumbsDown, ThumbsUp, Timer,
-  TrendingUp, X,
+  ArrowUpRight, Bookmark, Check, ChevronDown, Clock3, Plus, Radar, RefreshCw,
+  Search, SlidersHorizontal, TrendingUp, X,
 } from "lucide-react";
 import { useVerifiedAuth } from "../../hooks/useVerifiedAuth";
-import { getSafeHttpsUrl } from "../../utils/safeUrl";
 import { openLogin, useEdition, useProfile } from "./useRadar";
-import { rank, select, topics } from "./ranking";
+import { rank, searchRows, select, topics } from "./ranking";
+import Story from "./Story";
 import "./radar.css";
 
-const icons = {
-  ai: Cpu, dev: Code2, data: Database, web: Globe2, science: Atom, hardware: CircuitBoard,
-  productivity: Timer, creative: Palette, other: Layers,
-};
 const tabs = [
   ["daily", "Daily five", Radar], ["trending", "Trending", TrendingUp],
   ["latest", "Latest", Clock3], ["saved", "Saved", Bookmark],
 ];
-
-function age(stamp, now) {
-  const mins = Math.max(1, Math.floor((now - stamp) / 60));
-  if (mins < 60) return mins + "m";
-  if (mins < 1440) return Math.floor(mins / 60) + "h";
-  return Math.floor(mins / 1440) + "d";
-}
 
 function Dial() {
   return (
@@ -53,59 +40,23 @@ function Dial() {
   );
 }
 
-function Story({ row, now, change, busy, daily, index }) {
-  const { item, vote, saved, why } = row;
-  const Icon = icons[item.topic] || Layers;
-  const discussion = "https://news.ycombinator.com/item?id=" + item.id;
-  const href = getSafeHttpsUrl(item.url) || discussion;
-  const host = new URL(href).hostname.replace(/^www\./, "");
-  const actions = [
-    [ThumbsUp, "More like this", vote === 1, "vote", vote === 1 ? 0 : 1],
-    [ThumbsDown, "Less like this", vote === -1, "vote", vote === -1 ? 0 : -1],
-    [Bookmark, saved ? "Remove bookmark" : "Save project", saved, "saved", !saved],
-  ];
-  return (
-    <article className="ar-story">
-      <div className={"ar-icon ar-" + item.topic} aria-hidden="true"><Icon size={22} /></div>
-      <div className="ar-copy">
-        <div className="ar-meta">
-          {daily && <span className="ar-number">0{index + 1}</span>}
-          <b>{topics[item.topic]}</b>
-          <span>·</span><span>{age(item.published, now)} ago</span>
-        </div>
-        <h2><a href={href} rel="noopener noreferrer" target="_blank">{item.title}&nbsp;<ArrowUpRight size={17} aria-hidden="true" /></a></h2>
-        {item.summary && <p>“{item.summary}”</p>}
-        <div className="ar-source">
-          <span>{host}</span>
-          {daily && <span className="ar-why">{why}</span>}
-        </div>
-      </div>
-      <div className="ar-actions">
-        <a href={discussion} rel="noopener noreferrer" target="_blank" className="ar-discuss"
-          aria-label={item.points + " points, " + item.comments + " comments on Hacker News"}>
-          <ArrowBigUp size={16} /> {item.points}<MessageSquare size={14} /> {item.comments}
-        </a>
-        <div className="ar-votes">
-          {actions.map(([Glyph, label, active, type, value]) => (
-            <button key={label} disabled={busy} type="button" aria-label={label + " · " + item.title}
-              title={label} aria-pressed={active} onClick={() => change(type, value, item)}>
-              <Glyph size={17} fill={active ? "currentColor" : "none"} />
-            </button>
-          ))}
-        </div>
-      </div>
-    </article>
-  );
-}
-
-function Preferences({ account, loggedIn }) {
+function Preferences({ account, loggedIn, onReset }) {
   const { profile, change, status } = account;
   const interests = profile.interests;
   const [reset, setReset] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [tuning, setTuning] = useState(false);
   const count = profile.entries.filter(e => e.vote).length;
   return (
     <aside className="ar-side" aria-label="Personalisation">
+      <button className="ar-mobile-tune" type="button" aria-expanded={tuning}
+        aria-controls="ar-preferences" onClick={() => setTuning(!tuning)}>
+        <SlidersHorizontal size={16} />
+        {loggedIn ? "Your interests" : "Personalise your feed"}
+        {!!interests.length && <span>{interests.length} selected</span>}
+        <ChevronDown size={16} />
+      </button>
+      <div id="ar-preferences" className={tuning ? "ar-options ar-open" : "ar-options"}>
       <section className="ar-panel ar-settings">
         <h2><SlidersHorizontal size={18} /> Your interests</h2>
         {loggedIn ? (
@@ -127,7 +78,7 @@ function Preferences({ account, loggedIn }) {
                 <p>Clear your bookmarks, ratings and interests across devices?</p>
                 <button className="ar-link" type="button" onClick={() => setReset(false)}>Cancel</button>
                 <button className="ar-link" type="button" disabled={status !== "ready"}
-                  onClick={async () => { if (await change("reset")) setReset(false); }}>Clear all</button>
+                  onClick={async () => { if (await change("reset")) { setReset(false); onReset(); } }}>Clear all</button>
               </div>
             ) : <button className="ar-link" type="button" onClick={() => setReset(true)}>Reset my Radar</button>)}
           </>
@@ -143,63 +94,143 @@ function Preferences({ account, loggedIn }) {
           How picks work <ChevronDown size={16} />
         </button>
         {expanded && <div>
-          <p>We collect public Show HN launches each morning. MiniLM groups similar titles and picks short excerpts from makers when available.</p>
-          <p>Your daily five balance newness, discussion, topic variety and feedback. Trending favours recent activity. Latest is chronological.</p>
+          <p>Each morning we collect projects that people share on Hacker News. Quoted text comes from the maker. Select the points or comment count to open the discussion.</p>
+          <p>Daily five balances fresh projects, discussion, your interests and ratings. Trending favours recent activity. Latest lists the newest first.</p>
+          <p>Choose Similar to explore related projects without signing in. We compare titles with MiniLM and look for shared topics and keywords.</p>
           <p>Signed-in ratings tune a small ranking model in this browser. Your account stores up to 80 ratings and 60 bookmarks. Your feedback stays out of the public model.</p>
           <a className="ar-link" href="https://news.ycombinator.com/show" target="_blank" rel="noopener noreferrer">Visit Show HN ↗</a>
         </div>}
       </section>
+      </div>
     </aside>
   );
 }
 
-function Reader({ token, edition, status, retry }) {
+const collections = [
+  ["bookmarks", "Bookmarks", entry => entry.saved],
+  ["likes", "Liked", entry => entry.vote === 1],
+  ["dislikes", "Disliked", entry => entry.vote === -1],
+];
+
+function Feedback({ action, dismiss, apply, busy }) {
+  useEffect(() => {
+    if (!action || action.confirm || busy) return;
+    const timer = setTimeout(dismiss, 8500);
+    return () => clearTimeout(timer);
+  }, [action, busy, dismiss]);
+  if (!action) return null;
+  return (
+    <div className="ar-feedback" role="status">
+      <div>
+        <b>{action.message}</b>
+        <span>{action.item.title}</span>
+      </div>
+      <button type="button" disabled={busy} onClick={apply}>{action.confirm || "Undo"}</button>
+      <button type="button" aria-label="Dismiss" onClick={dismiss}><X size={16} /></button>
+    </div>
+  );
+}
+
+function Reader({ token, edition, status, retry, resume, remember }) {
   const account = useProfile(token);
   const { profile, change } = account;
   const loggedIn = !!token && account.status !== "expired";
   const busy = ["loading", "saving", "error"].includes(account.status);
-  const [tab, setTab] = useState("daily");
-  const [query, setQuery] = useState("");
-  const [topic, setTopic] = useState("");
-  const [limit, setLimit] = useState(10);
-  const [undo, setUndo] = useState(null);
+  const [tab, setTab] = useState(resume?.tab || "daily");
+  const [query, setQuery] = useState(resume?.query || "");
+  const [topic, setTopic] = useState(resume?.topic || "");
+  const [limit, setLimit] = useState(resume?.limit || 10);
+  const [collection, setCollection] = useState("bookmarks");
+  const [pending, setPending] = useState(null);
+  const [action, setAction] = useState(() => resume?.pending?.expires > Date.now() ? resume.pending : null);
+  const feedTop = useRef(null);
   const now = Math.floor(Date.now() / 1000);
   const editionTime = edition?.generated;
+  const library = tab === "saved";
+  const stale = status === "ready" && editionTime && now - editionTime > 36 * 3600;
+
+  // Only the visitor's public view can cross sign-in. A new account mounts an
+  // empty reader, and a guest's requested action always needs confirmation.
+  useEffect(() => {
+    remember(token ? null : { tab, query, topic, limit, pending });
+  }, [remember, token, tab, query, topic, limit, pending]);
+
+  const { candidates, history } = useMemo(() => {
+    const stories = edition?.stories || [];
+    const ids = new Set(stories.map(item => item.id));
+    const archive = profile.entries.filter(e => !ids.has(e.id));
+    const all = rank([...stories, ...archive], profile, editionTime || 0);
+    const byId = new Map(all.map(row => [row.item.id, row]));
+    return { candidates: all.slice(0, stories.length), history: profile.entries.map(e => byId.get(e.id)) };
+  }, [edition, editionTime, profile]);
+
   const saved = profile.entries.filter(e => e.saved);
-  const ranked = useMemo(() => {
-    const items = tab === "saved" ? profile.entries.filter(e => e.saved) : edition?.stories || [];
-    return rank(items, profile, editionTime || 0);
-  }, [edition, editionTime, tab, profile]);
-  const needle = query.trim().toLowerCase();
-  const filtered = ranked.filter(({ item }) => (!topic || item.topic === topic)
-    && (!needle || [item.title, item.summary, topics[item.topic], new URL(item.url).hostname]
-      .join(" ").toLowerCase().includes(needle)));
-  const searchAll = tab === "daily" && (!!topic || !!needle);
-  const rows = select(filtered, searchAll ? "latest" : tab);
+  const current = collections.find(([id]) => id === collection);
+  const pool = library ? history.filter(current[2]) : candidates;
+  const hasFilter = !!(topic || query.trim());
+  const searchAll = tab === "daily" && hasFilter;
+  const filtered = searchRows(pool, query, topic);
+  const rows = library ? filtered : select(filtered, searchAll ? "latest" : tab);
   const handleAction = async (type, value, item) => {
-    const ok = await change(type, value, item);
-    if (ok) setUndo(type === "vote" && value === -1 ? item : null);
+    if (!loggedIn) {
+      if (!token) setPending({ type, value, item, expires: Date.now() + 300000,
+        message: "Continue where you left off",
+        confirm: type === "saved" ? "Save" : value === 1 ? "More like this" : "Less like this" });
+      openLogin();
+      return;
+    }
+    const previous = profile.entries.find(e => e.id === item.id)?.[type] ?? (type === "saved" ? false : 0);
+    if (previous === value) { setAction(null); return; }
+    if (await change(type, value, item)) {
+      const message = type === "saved" ? (value ? "Project saved" : "Bookmark removed")
+        : value === 1 ? "We’ll show more like this" : value === -1 ? "We’ll show fewer like this" : "Rating removed";
+      setAction({ type, value: previous, item, message });
+    } else setAction(null);
   };
+  const applyAction = async () => {
+    const { type, value, item, confirm } = action;
+    if (confirm) return handleAction(type, value, item);
+    await change(type, value, item);
+    setAction(null);
+  };
+  const clearFilters = () => { setTopic(""); setQuery(""); setLimit(10); };
   const switchTab = next => {
-    setTab(next); setTopic(""); setQuery(""); setLimit(10); setUndo(null);
+    setTab(next); setCollection("bookmarks"); clearFilters(); setAction(null);
   };
-  const waiting = (tab !== "saved" && !edition && status === "loading")
-    || (tab === "saved" && account.status === "loading");
+  const showEdition = () => {
+    switchTab("latest");
+    feedTop.current?.scrollIntoView?.({ block: "start" });
+    feedTop.current?.querySelector('[data-view="latest"]')?.focus({ preventScroll: true });
+  };
+  const waiting = (!library && !edition && status === "loading")
+    || (library && account.status === "loading");
+  const alreadyDone = action?.confirm && profile.entries.some(e => e.id === action.item.id && e[action.type] === action.value);
+  const showAction = loggedIn && !alreadyDone && ["ready", "saving"].includes(account.status);
   return (
-    <div className="ar-layout">
-      <section className="ar-main" aria-label="Discover projects">
+    <div className="ar-layout" onClickCapture={() => { if (pending) setPending(null); }}>
+      <Preferences account={account} loggedIn={loggedIn} onReset={() => { setAction(null); setCollection("bookmarks"); }} />
+      <section className="ar-main" aria-label="Discover projects" ref={feedTop}>
         <div className="ar-tabs" role="group" aria-label="Feed">
           {tabs.map(([id, name, Icon]) => (
-            <button key={id} type="button" aria-pressed={tab === id} onClick={() => switchTab(id)}>
+            <button key={id} data-view={id} type="button" aria-pressed={tab === id} onClick={() => switchTab(id)}>
               <Icon size={16} />{name}{id === "saved" && !!saved.length && <span>{saved.length}</span>}
             </button>
           ))}
         </div>
-        <div className="ar-controls">
+        {library && loggedIn && <div className="ar-collections" role="group" aria-label="Your library">
+          {collections.map(([id, name, matches]) => (
+            <button key={id} type="button" aria-pressed={collection === id}
+              onClick={() => { setCollection(id); clearFilters(); }}>
+              {name} <span>{profile.entries.filter(matches).length}</span>
+            </button>
+          ))}
+        </div>}
+        {(!library || loggedIn) && <div className="ar-controls">
           <label className="ar-search">
             <Search size={17} />
-            <input type="search" aria-label="Search projects" placeholder={tab === "saved" ? "Search saved" : "Search projects"}
-              value={query} onChange={e => { setQuery(e.target.value); setLimit(10); }} />
+            <input type="search" aria-label="Search projects" maxLength={120}
+              placeholder={library ? "Search " + current[1].toLowerCase() : "Search projects"}
+              value={query} onChange={e => { setQuery(e.target.value); setLimit(10); setPending(null); }} />
           </label>
           <label className="ar-select">
             <select aria-label="Filter by topic" value={topic} onChange={e => { setTopic(e.target.value); setLimit(10); }}>
@@ -208,34 +239,35 @@ function Reader({ token, edition, status, retry }) {
             </select>
             <ChevronDown size={15} />
           </label>
-        </div>
+        </div>}
         <div className="ar-messages" role="status">
-          {searchAll && <p>Searching the full edition · {rows.length} results</p>}
-          {status === "offline" && tab !== "saved" && <p>
+          {hasFilter && !waiting && <p>{searchAll ? "Full edition · " : ""}{rows.length} {rows.length === 1 ? "match" : "matches"}
+            <button type="button" onClick={clearFilters}>Clear filters</button></p>}
+          {status === "offline" && !library && <p>
             {edition ? "Showing the last available edition." : "Couldn’t load the latest edition."}
             <button type="button" onClick={retry}>Retry</button></p>}
+          {stale && !library && <p>This edition is over a day old. <button type="button" onClick={retry}>Check again</button></p>}
           {account.status === "loading" && <p>Syncing your preferences…</p>}
           {account.status === "error" && <p>Couldn’t sync your account. <button type="button" onClick={account.retry}>Retry sync</button></p>}
           {account.status === "expired" && <p>Session expired. <button type="button" onClick={openLogin}>Sign in again</button></p>}
           {account.notice && <p>{account.notice}</p>}
-          {undo && <p>We’ll show fewer similar projects.
-            <button type="button" disabled={busy} onClick={() => handleAction("vote", 0, undo)}>Undo</button>
-            <button type="button" aria-label="Dismiss" onClick={() => setUndo(null)}><X size={14} /></button></p>}
         </div>
-        {rows.slice(0, limit).map((row, i) => <Story key={row.item.id} row={row} now={now} busy={busy}
-          daily={tab === "daily" && !searchAll} index={i} change={handleAction} />)}
+        {showAction && <Feedback action={action} busy={busy} dismiss={() => setAction(null)} apply={applyAction} />}
+        {rows.slice(0, limit).map((row, i) => <Story key={row.item.id} row={row} candidates={candidates}
+          now={now} busy={busy} daily={tab === "daily" && !searchAll} index={i} change={handleAction} />)}
         {!rows.length && <div className="ar-empty">
-          {waiting ? "Finding projects…" : tab === "saved" && !loggedIn ?
+          {waiting ? "Finding projects…" : library && !loggedIn ?
             <button type="button" className="ar-link" onClick={openLogin}>Sign in to view your bookmarks</button> :
-            query || topic ? <>No matches. <button type="button" className="ar-link" onClick={() => switchTab(tab)}>Clear filters</button></> :
-            tab === "saved" ? "Projects you bookmark will appear here." :
+            library && account.status === "error" ? "Your library is temporarily unavailable." :
+            hasFilter ? "No projects match these filters." : library ?
+              collection === "bookmarks" ? "Projects you bookmark will appear here." : "Projects you rate with the thumbs will appear here." :
             edition ? "No more daily picks. Check Latest for all projects." : "This edition is unavailable."}
         </div>}
-        {limit < rows.length && <button type="button" className="ar-more" onClick={() => setLimit(l => l + 10)}>Show more <ChevronDown size={16} /></button>}
+        {limit < rows.length && <button type="button" className="ar-more" onClick={() => setLimit(l => l + 10)}>
+          Show more <span>· {rows.length - limit} left</span><ChevronDown size={16} /></button>}
         {tab === "daily" && !searchAll && !!edition &&
-          <button type="button" className="ar-more" onClick={() => switchTab("latest")}>Explore all {edition.stories.length} projects <ArrowUpRight size={16} /></button>}
+          <button type="button" className="ar-more" onClick={showEdition}>Explore all {edition.stories.length} projects <ArrowUpRight size={16} /></button>}
       </section>
-      <Preferences account={account} loggedIn={loggedIn} />
     </div>
   );
 }
@@ -243,8 +275,10 @@ function Reader({ token, edition, status, retry }) {
 export default function AmiRadar() {
   const { isAuthenticated } = useVerifiedAuth();
   const token = isAuthenticated ? localStorage.getItem("token") : null;
+  const [guestView, setGuestView] = useState(null);
   const feed = useEdition();
   const date = feed.edition && new Date(feed.edition.generated * 1000);
+  const checking = feed.status === "loading";
   useEffect(() => {
     document.body.classList.add("amiverse-premium-light-page", "amiradar-active");
     return () => document.body.classList.remove("amiverse-premium-light-page", "amiradar-active");
@@ -258,12 +292,18 @@ export default function AmiRadar() {
             <div className="ar-kicker"><span /> Show HN {date && " · " + date.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}</div>
             <h1>Ami<span>Radar</span></h1>
             <p>Five tech projects to explore each morning.</p>
+            <div className="ar-edition" role="status">
+              {checking ? "Checking for new projects…" : date ?
+                <>{feed.edition.stories.length} projects · {feed.status === "offline" ? "Cached" : "Updated"}{" "}
+                  <time dateTime={date.toISOString()}>{date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</time></>
+                : "Edition unavailable"}
+            </div>
           </div>
-          <button type="button" title="Check for a new edition" aria-label="Refresh edition" disabled={feed.status === "loading"} onClick={feed.retry}>
+          <button type="button" title="Check for a new edition" aria-label="Refresh edition" disabled={checking} onClick={feed.retry}>
             <RefreshCw size={16} />
           </button>
         </header>
-        <Reader key={token || "guest"} token={token} {...feed} />
+        <Reader key={token || "guest"} token={token} resume={token ? guestView : null} remember={setGuestView} {...feed} />
       </div>
     </div>
   );
