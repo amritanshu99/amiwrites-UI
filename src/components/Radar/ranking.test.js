@@ -1,4 +1,4 @@
-import { empty, relatedTo, searchRows, validProfile, personalize, rank, select, unpack, validFeed, validStory } from "./ranking";
+import { editionDue, newerEdition, readEdition, empty, relatedTo, searchRows, validProfile, personalize, rank, select, unpack, validFeed, validStory } from "./ranking";
 import head from "./head.json";
 
 function story(n) {
@@ -93,4 +93,50 @@ test("invalid profiles or unsupported saved items cannot reach the renderer", ()
       .map(fields => ({ ...empty, entries: [{ ...entry, ...fields }] }))]) {
     expect(validProfile(bad)).toBeFalsy();
   }
+});
+
+test("the release boundary and delay warning use UTC even across midnight", () => {
+  const slot = Date.UTC(2026, 11, 22, 1, 30) / 1000;
+  const yesterday = slot - 86400;
+  expect(editionDue(yesterday, slot - 1)).toBe(false);
+  expect(editionDue(yesterday, slot)).toBe(true);
+  expect(editionDue(yesterday, slot + 5399, 5400)).toBe(false);
+  expect(editionDue(yesterday, slot + 5400, 5400)).toBe(true);
+  expect(editionDue(slot, slot + 86400 - 1)).toBe(false);
+});
+
+test("only safe public fields survive, and earlier projects cannot replace the current version", () => {
+  const generated = 604900;
+  const prior = { ...story(80), published: 100, saved: true, vote: -1, private: "discard" };
+  const result = readEdition({
+    version: 1, generated, entries: [prior],
+    stories: [{ ...story(0), saved: true }, null, ...stories.slice(1)],
+    archive: [null, { ...story(1), title: "Old version" }, prior, prior,
+      { ...story(89), published: 99 }, { ...story(90), published: generated + 301 },
+      { ...story(91), url: "http://insecure.org" }, { ...story(92), topic: "unknown" }],
+  });
+  expect(result.stories).toEqual(stories);
+  expect(result.archive).toEqual([{ ...story(80), published: 100 }]);
+  for (const field of ["entries", "saved", "vote", "private"]) expect(JSON.stringify(result)).not.toContain(field);
+});
+
+test("missing legacy archives remain usable while extensively damaged editions fail closed", () => {
+  const original = { version: 1, generated: 300, stories };
+  expect(readEdition(original).archive).toEqual([]);
+  expect(readEdition({ ...original, archive: {} }).archive).toEqual([]);
+  expect(readEdition({ ...original, stories: [...stories, null] }).stories).toEqual(stories);
+  for (const input of [null, { ...original, generated: Date.now() }, { ...original, version: 2 },
+    { ...original, stories: Array(101).fill(story(1)) }, { ...original, stories: [...stories, {}, {}, {}] },
+    { ...original, stories: [...stories.slice(0, 4), story(3)] }]) expect(readEdition(input)).toBeNull();
+});
+
+test("slow, stale or truncated responses cannot roll back a better cached edition", () => {
+  const full = { version: 1, generated: 300, stories, archive: [story(8)] };
+  expect(newerEdition(null, full)).toBe(full);
+  for (const partial of [{ ...full, archive: [] }, { ...full, stories: stories.slice(0, 5) }, { ...full, generated: 200 }]) {
+    expect(newerEdition(full, partial)).toBe(full);
+    expect(newerEdition(partial, full)).toBe(full);
+  }
+  const fresh = { ...full, generated: 400, archive: [] };
+  expect(newerEdition(full, fresh)).toBe(fresh);
 });

@@ -28,10 +28,10 @@ function BookmarkButton({ row, busy, change }) {
   );
 }
 
-function Related({ matches, busy, change }) {
+function Related({ matches, busy, change, weekly }) {
   return (
     <div className="ar-related" role="region" aria-label="Similar projects">
-      <p>From this edition</p>
+      <p>{weekly ? "From the past 7 days" : "From this edition"}</p>
       <ul>
         {matches.map(({ row, reason }) => (
           <li key={row.item.id}>
@@ -49,7 +49,7 @@ function Related({ matches, busy, change }) {
   );
 }
 
-export default function Story({ row, candidates, now, change, busy, daily, index }) {
+export default function Story({ row, candidates, now, change, busy, daily, index, weekly }) {
   const { item, vote, why } = row;
   const [open, setOpen] = useState(false);
   const matches = useMemo(() => relatedTo(row, candidates), [row, candidates]);
@@ -94,7 +94,7 @@ export default function Story({ row, candidates, now, change, busy, daily, index
           <BookmarkButton {...{ row, busy, change }} />
         </div>
       </div>
-      {open && !!matches.length && <Related {...{ matches, busy, change }} />}
+      {open && !!matches.length && <Related {...{ matches, busy, change, weekly }} />}
     </article>
   );
 }

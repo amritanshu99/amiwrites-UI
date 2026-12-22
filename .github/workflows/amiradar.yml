@@ -1,0 +1,26 @@
+name: AmiRadar checks
+on:
+  pull_request:
+    paths: ['src/components/Radar/**', 'src/utils/safeUrl.js', 'src/hooks/useVerifiedAuth.js', 'public/amiradar.json', '.github/workflows/amiradar.yml']
+  push:
+    branches: [main, codex/amiradar]
+    paths: ['src/components/Radar/**', 'src/utils/safeUrl.js', 'src/hooks/useVerifiedAuth.js', 'public/amiradar.json', '.github/workflows/amiradar.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: ./node_modules/.bin/eslint src/components/Radar --ext .js,.jsx --max-warnings 0
+      - run: npm test -- --watchAll=false --runInBand src/components/Radar

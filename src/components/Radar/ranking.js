@@ -52,7 +52,7 @@ function keywords(title) {
   return [...new Set(words(title).filter(w => w.length >= 3 && !common.has(w)))];
 }
 
-// Nearest neighbours in the current edition. A topic or distinctive title
+// Nearest neighbours in the selected period. A topic or distinctive title
 // term can support a weaker cosine match. Avoid padding with unrelated links.
 export function relatedTo(source, candidates) {
   const matches = [];
@@ -70,15 +70,58 @@ export function relatedTo(source, candidates) {
   return matches.sort((a, b) => b.score - a.score).slice(0, 3);
 }
 
-export function validFeed(edition) {
+const DAY = 86400;
+const RELEASE = 90 * 60; // 07:00 IST in UTC
+
+export function editionDue(generated, now, grace = 0) {
+  return generated < Math.floor((now - RELEASE - grace) / DAY) * DAY + RELEASE;
+}
+
+function validEnvelope(edition) {
   return edition?.version === 1 && Number.isSafeInteger(edition.generated) && edition.generated > 0
     && edition.generated < Date.now() / 1000 + 600
-    && Array.isArray(edition.stories) && edition.stories.length >= 5 && edition.stories.length <= 100
-    && edition.stories.every(validStory)
+    && Array.isArray(edition.stories) && edition.stories.length >= 5 && edition.stories.length <= 100;
+}
+
+export function validFeed(edition) {
+  return validEnvelope(edition) && edition.stories.every(validStory)
     && new Set(edition.stories.map(s => s.id)).size === edition.stories.length;
 }
 
-const dot = (a, b) => a.reduce((sum, v, i) => sum + v * b[i], 0);
+// Old bundles have no archive. Validate each public row independently and
+// never let extra fields (e.g. a private vote) enter cache or a save request.
+export function readEdition(data) {
+  if (!validEnvelope(data)) return null;
+  const { version, generated } = data;
+  const seen = new Set();
+  const rows = list => {
+    const result = [];
+    for (const item of list) {
+      if (!validStory(item) || seen.has(item.id) || item.published > generated + 300
+        || item.published < generated - 7 * DAY) continue;
+      const { id, title, summary, url, published, points, comments, embedding, topic } = item;
+      seen.add(id);
+      result.push({ id, title, summary, url, published, points, comments, embedding, topic });
+    }
+    return result;
+  };
+  const stories = rows(data.stories);
+  if (stories.length < 5 || stories.length < data.stories.length * .8) return null;
+  const archive = Array.isArray(data.archive) ? rows(data.archive.slice(0, 360)) : [];
+  return { version, generated, stories, archive };
+}
+
+export function newerEdition(old, next) {
+  if (!old || old.generated !== next.generated) return !old || old.generated < next.generated ? next : old;
+  if (old.stories.length !== next.stories.length) return old.stories.length < next.stories.length ? next : old;
+  return old.archive.length < next.archive.length ? next : old;
+}
+
+function dot(a, b) {
+  let sum = 0;
+  for (let i = 0; i < a.length; i++) sum += a[i] * b[i];
+  return sum;
+}
 const sigmoid = z => 1 / (1 + Math.exp(-z));
 
 export function unpack(encoded) {
@@ -117,8 +160,9 @@ export function rank(stories, profile, now) {
     const heat = Math.log1p(item.points + 2 * item.comments) / Math.pow(1 + age / 18, .8);
     const preferred = profile.interests.includes(item.topic);
     const vote = feedback.get(item.id)?.vote || 0;
-    const adjustment = dot(weights, x) - dot(head.weights, x);
-    const prior = sigmoid(dot(head.weights, x) + head.bias);
+    const baseline = dot(head.weights, x);
+    const adjustment = dot(weights, x) - baseline;
+    const prior = sigmoid(baseline + head.bias);
     const score = .42 * heat + .8 * prior + .75 / (1 + age / 18)
       + (preferred ? 1.7 : 0) + 1.8 * Math.tanh(adjustment) + vote * .6;
     const why = preferred ? "A topic you follow"

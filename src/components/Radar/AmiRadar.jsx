@@ -5,7 +5,7 @@ import {
 } from "lucide-react";
 import { useVerifiedAuth } from "../../hooks/useVerifiedAuth";
 import { openLogin, useEdition, useProfile } from "./useRadar";
-import { rank, searchRows, select, topics } from "./ranking";
+import { editionDue, rank, searchRows, select, topics } from "./ranking";
 import Story from "./Story";
 import "./radar.css";
 
@@ -96,6 +96,7 @@ function Preferences({ account, loggedIn, onReset }) {
         {expanded && <div>
           <p>Each morning we collect projects that people share on Hacker News. Quoted text comes from the maker. Select the points or comment count to open the discussion.</p>
           <p>Daily five balances fresh projects, discussion, your interests and ratings. Trending favours recent activity. Latest lists the newest first.</p>
+          <p>Past 7 days adds projects from earlier editions. The week ends at the last update. Points and comments reflect the last time a project appeared.</p>
           <p>Choose Similar to explore related projects without signing in. We compare titles with MiniLM and look for shared topics and keywords.</p>
           <p>Signed-in ratings tune a small ranking model in this browser. Your account stores up to 80 ratings and 60 bookmarks. Your feedback stays out of the public model.</p>
           <a className="ar-link" href="https://news.ycombinator.com/show" target="_blank" rel="noopener noreferrer">Visit Show HN ↗</a>
@@ -125,7 +126,7 @@ function Feedback({ action, dismiss, apply, busy }) {
         <b>{action.message}</b>
         <span>{action.item.title}</span>
       </div>
-      <button type="button" disabled={busy} onClick={apply}>{action.confirm || "Undo"}</button>
+      {!action.done && <button type="button" disabled={busy} onClick={apply}>{action.confirm || "Undo"}</button>}
       <button type="button" aria-label="Dismiss" onClick={dismiss}><X size={16} /></button>
     </div>
   );
@@ -139,6 +140,8 @@ function Reader({ token, edition, status, retry, resume, remember }) {
   const [tab, setTab] = useState(resume?.tab || "daily");
   const [query, setQuery] = useState(resume?.query || "");
   const [topic, setTopic] = useState(resume?.topic || "");
+  const [week, setWeek] = useState(!!resume?.week);
+  const [hideRated, setHideRated] = useState(false);
   const [limit, setLimit] = useState(resume?.limit || 10);
   const [collection, setCollection] = useState("bookmarks");
   const [pending, setPending] = useState(null);
@@ -147,27 +150,34 @@ function Reader({ token, edition, status, retry, resume, remember }) {
   const now = Math.floor(Date.now() / 1000);
   const editionTime = edition?.generated;
   const library = tab === "saved";
-  const stale = status === "ready" && editionTime && now - editionTime > 36 * 3600;
+  const stale = status === "ready" && editionTime && editionDue(editionTime, now, 90 * 60);
+  const hasArchive = !!edition?.archive.length;
+  const weekly = week && hasArchive && !library && tab !== "daily";
+  const canHide = loggedIn && !library && tab !== "daily" && profile.entries.some(e => e.vote);
+  const unrated = canHide && hideRated;
 
   // Only the visitor's public view can cross sign-in. A new account mounts an
   // empty reader, and a guest's requested action always needs confirmation.
   useEffect(() => {
-    remember(token ? null : { tab, query, topic, limit, pending });
-  }, [remember, token, tab, query, topic, limit, pending]);
+    remember(token ? null : { tab, query, topic, week, limit, pending });
+  }, [remember, token, tab, query, topic, week, limit, pending]);
 
   const { candidates, history } = useMemo(() => {
-    const stories = edition?.stories || [];
+    const stories = weekly ? [...edition.stories, ...edition.archive] : edition?.stories || [];
     const ids = new Set(stories.map(item => item.id));
     const archive = profile.entries.filter(e => !ids.has(e.id));
     const all = rank([...stories, ...archive], profile, editionTime || 0);
     const byId = new Map(all.map(row => [row.item.id, row]));
     return { candidates: all.slice(0, stories.length), history: profile.entries.map(e => byId.get(e.id)) };
-  }, [edition, editionTime, profile]);
+  }, [edition, editionTime, profile, weekly]);
 
   const saved = profile.entries.filter(e => e.saved);
   const current = collections.find(([id]) => id === collection);
-  const pool = library ? history.filter(current[2]) : candidates;
-  const hasFilter = !!(topic || query.trim());
+  const pool = useMemo(() => {
+    if (library) return history.filter(current[2]);
+    return unrated ? candidates.filter(row => !row.vote) : candidates;
+  }, [candidates, history, library, current, unrated]);
+  const hasFilter = !!(topic || query.trim() || unrated);
   const searchAll = tab === "daily" && hasFilter;
   const filtered = searchRows(pool, query, topic);
   const rows = library ? filtered : select(filtered, searchAll ? "latest" : tab);
@@ -181,10 +191,11 @@ function Reader({ token, edition, status, retry, resume, remember }) {
     }
     const previous = profile.entries.find(e => e.id === item.id)?.[type] ?? (type === "saved" ? false : 0);
     if (previous === value) { setAction(null); return; }
-    if (await change(type, value, item)) {
+    const updated = await change(type, value, item);
+    if (updated) {
       const message = type === "saved" ? (value ? "Project saved" : "Bookmark removed")
         : value === 1 ? "We’ll show more like this" : value === -1 ? "We’ll show fewer like this" : "Rating removed";
-      setAction({ type, value: previous, item, message });
+      setAction({ type, value: previous, item, message, version: updated.version });
     } else setAction(null);
   };
   const applyAction = async () => {
@@ -193,9 +204,31 @@ function Reader({ token, edition, status, retry, resume, remember }) {
     await change(type, value, item);
     setAction(null);
   };
-  const clearFilters = () => { setTopic(""); setQuery(""); setLimit(10); };
+  const retrySync = async () => {
+    const pendingChange = account.unconfirmed;
+    // A lost response can mean the server already committed the write.
+    // Reconcile with a read. Only a second explicit click may send it again.
+    const currentProfile = await account.retry();
+    if (!currentProfile || !pendingChange) return;
+    const { type, item, value } = pendingChange;
+    const actual = currentProfile.entries.find(e => e.id === item.id)?.[type] ?? (type === "saved" ? false : 0);
+    if (actual === value) {
+      setAction({ message: "Change confirmed", item, version: currentProfile.version, done: true });
+    } else {
+      const confirm = type === "saved" ? (value ? "Save" : "Remove") :
+        value === 1 ? "More like this" : value === -1 ? "Less like this" : "Clear rating";
+      setAction({ type, value, item, message: "Change wasn’t saved. Try again?", confirm, version: currentProfile.version });
+    }
+  };
+  const clearFilters = () => { setTopic(""); setQuery(""); setHideRated(false); setLimit(10); };
   const switchTab = next => {
-    setTab(next); setCollection("bookmarks"); clearFilters(); setAction(null);
+    if (library || next === "saved" || next === "daily") { clearFilters(); setWeek(false); }
+    setTab(next); setCollection("bookmarks"); setLimit(10); setAction(null);
+  };
+  const changeRange = includeArchive => {
+    if (includeArchive && tab === "daily") setTab("latest");
+    setWeek(includeArchive);
+    setLimit(10);
   };
   const showEdition = () => {
     switchTab("latest");
@@ -205,10 +238,11 @@ function Reader({ token, edition, status, retry, resume, remember }) {
   const waiting = (!library && !edition && status === "loading")
     || (library && account.status === "loading");
   const alreadyDone = action?.confirm && profile.entries.some(e => e.id === action.item.id && e[action.type] === action.value);
-  const showAction = loggedIn && !alreadyDone && ["ready", "saving"].includes(account.status);
+  const showAction = loggedIn && !alreadyDone && !account.notice && ["ready", "saving"].includes(account.status)
+    && (action?.version == null || action.version === profile.version);
   return (
     <div className="ar-layout" onClickCapture={() => { if (pending) setPending(null); }}>
-      <Preferences account={account} loggedIn={loggedIn} onReset={() => { setAction(null); setCollection("bookmarks"); }} />
+      <Preferences account={account} loggedIn={loggedIn} onReset={() => { setAction(null); setCollection("bookmarks"); clearFilters(); }} />
       <section className="ar-main" aria-label="Discover projects" ref={feedTop}>
         <div className="ar-tabs" role="group" aria-label="Feed">
           {tabs.map(([id, name, Icon]) => (
@@ -240,20 +274,41 @@ function Reader({ token, edition, status, retry, resume, remember }) {
             <ChevronDown size={15} />
           </label>
         </div>}
+        {!library && (hasArchive || canHide) && <div className="ar-range">
+          {hasArchive && <div role="group" aria-label="Project dates">
+            <button type="button" aria-pressed={!weekly} onClick={() => changeRange(false)}>
+              This edition <span>{edition.stories.length}</span>
+            </button>
+            <button type="button" aria-pressed={weekly} onClick={() => changeRange(true)}>
+              Past 7 days <span>{edition.stories.length + edition.archive.length}</span>
+            </button>
+          </div>}
+          {canHide && <label>
+            <input type="checkbox" checked={unrated} onChange={e => { setHideRated(e.target.checked); setLimit(10); }} />
+            Hide rated
+          </label>}
+        </div>}
         <div className="ar-messages" role="status">
           {hasFilter && !waiting && <p>{searchAll ? "Full edition · " : ""}{rows.length} {rows.length === 1 ? "match" : "matches"}
             <button type="button" onClick={clearFilters}>Clear filters</button></p>}
           {status === "offline" && !library && <p>
             {edition ? "Showing the last available edition." : "Couldn’t load the latest edition."}
             <button type="button" onClick={retry}>Retry</button></p>}
-          {stale && !library && <p>This edition is over a day old. <button type="button" onClick={retry}>Check again</button></p>}
+          {stale && !library && <p>The next edition is delayed. Showing the last update. <button type="button" onClick={retry}>Check again</button></p>}
           {account.status === "loading" && <p>Syncing your preferences…</p>}
-          {account.status === "error" && <p>Couldn’t sync your account. <button type="button" onClick={account.retry}>Retry sync</button></p>}
+          {account.status === "error" && !account.unconfirmed && <p>Couldn’t sync your account. <button type="button" onClick={retrySync}>Retry sync</button></p>}
           {account.status === "expired" && <p>Session expired. <button type="button" onClick={openLogin}>Sign in again</button></p>}
-          {account.notice && <p>{account.notice}</p>}
         </div>
+        {account.status === "error" && account.unconfirmed && <div className="ar-feedback" role="alert">
+          <div><b>Couldn’t confirm your change.</b><span>{account.unconfirmed.item.title}</span></div>
+          <button type="button" onClick={retrySync}>Retry sync</button>
+        </div>}
+        {account.notice && <div className="ar-feedback" role="alert">
+          <div><b>{account.notice}</b></div>
+          <button type="button" aria-label="Dismiss" onClick={account.dismiss}><X size={16} /></button>
+        </div>}
         {showAction && <Feedback action={action} busy={busy} dismiss={() => setAction(null)} apply={applyAction} />}
-        {rows.slice(0, limit).map((row, i) => <Story key={row.item.id} row={row} candidates={candidates}
+        {rows.slice(0, limit).map((row, i) => <Story key={row.item.id} row={row} candidates={unrated ? pool : candidates} weekly={weekly}
           now={now} busy={busy} daily={tab === "daily" && !searchAll} index={i} change={handleAction} />)}
         {!rows.length && <div className="ar-empty">
           {waiting ? "Finding projects…" : library && !loggedIn ?
